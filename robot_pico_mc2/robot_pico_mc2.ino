@@ -43,6 +43,9 @@
 #include "hardware/uart.h"
 #include "hardware/irq.h"
 
+#define VERSION "pico_mc2_2025-10-09"
+
+#define relayBatPin 6
 
 #define PIN_SERIAL_TX2 (8ul)
 #define PIN_SERIAL_RX2 (9ul)
@@ -57,6 +60,8 @@
 #define amux_oe 22
 
 #define cmdPort Serial
+
+int minBatDV = 150; // minimum voltage before turning BAT off: decivolt 150 = 15V
 
 volatile int pos[motN] = { 0, 0, 0, 0, 0, 0};  // global positions register
 volatile int serialPErrors = 0;
@@ -113,6 +118,8 @@ PID m3PID(&Input[3], &Output[3], &Setpoint[3], Kp[3], Ki[3], Kd[3], DIRECT);
 PID m4PID(&Input[4], &Output[4], &Setpoint[4], Kp[4], Ki[4], Kd[4], DIRECT);
 PID m5PID(&Input[5], &Output[5], &Setpoint[5], Kp[5], Ki[5], Kd[5], DIRECT);
 
+
+
 void setup() {
   Serial.begin(115200); // usb for control cmds
   //Serial1.begin(115200); // gpio 0, 1 for control cmds
@@ -126,6 +133,8 @@ void setup() {
   irq_set_exclusive_handler(UART0_IRQ, uart0_irq_routine);
   irq_set_enabled(UART0_IRQ, true);
   uart_set_irq_enables(uart0, true, false);
+
+  pinMode(relayBatPin, OUTPUT);
 
   pinMode(amux_sdi, OUTPUT);
   pinMode(amux_clock, OUTPUT);
@@ -172,6 +181,9 @@ void loop() {
   thisTime = 0;
   if((loopc & 0xFF) == 0xFF) {
     thisTime = 1;
+    if(inputs[11] < minBatDV) {
+        digitalWrite(relayBatPin, LOW);
+    }
   }
   
   if(encLineRX) {
@@ -390,7 +402,9 @@ void handle_serial() {
     pline = 0;
 
     //cmdPort.printf("You sent %s",s);
-    if (strncmp(s, "mdpt", 4) == 0) {
+    if (strncmp(s, "gver", 4) == 0) {
+        uart0_printf("gver,%s\r\n",VERSION);
+    } else if (strncmp(s, "mdpt", 4) == 0) {
         int m,d,p,t;
         if (sscanf(s, "mdpt,%i,%i,%i,%i", &m, &d, &p, &t) == 4 && m >= 0 && m < motN) {    
            pidON[m]=0;
@@ -444,7 +458,7 @@ void handle_serial() {
       if (sscanf(s, "getsp,%i", &m) == 1 && m >=0 && m < motN) {
           uart0_printf("setpoint,%i,%lf\r\n",m,Setpoint[m]);
       }
-    } else if (strncmp(s, "mdva", 4) == 0) {
+    } else if (strncmp(s, "mdva", 4) == 0 || strncmp(s, "mdsa", 4) == 0) {
       int m;
       double dest,vmax, accel; //, startpos;
       //startpos = 0;
@@ -529,6 +543,22 @@ void handle_serial() {
            shift_errors, serialPErrors, posRate, loopRate, millis());
     } else if(strncmp(s, "es,", 3) == 0) {
         Serial2.printf(s+3);
+    } else if(strncmp(s,"baton",5) == 0) {
+        digitalWrite(relayBatPin, HIGH);
+        uart0_printf("baton\r\n");
+    } else if(strncmp(s,"batoff",6) == 0) {
+        digitalWrite(relayBatPin, LOW);
+        uart0_printf("batoff\r\n");
+    } else if(strncmp(s,"sbatv",5) == 0) {
+      int bv;
+      if (sscanf(s, "sbatv,%i", &bv) == 1) {
+          minBatDV = bv;
+          uart0_printf("batv set to: %i\r\n", minBatDV);
+      } else {
+          uart0_printf("Cannot parse %s\r\n",s);
+      }        
+    } else if(strncmp(s,"gbatv",5) == 0) {
+        uart0_printf("batv: %i\r\n", minBatDV);
     } else {
         uart0_printf("Cannot parse %s\r\n",s);  
     }
@@ -671,7 +701,7 @@ void uart0_irq_routine(void) {
           nUartRx0++;
        } // else: we need to trash, sorry : bufferOverrun++ ?
     }
-}
+} 
 
 void uart0_printf( const char* format, ... )
 {
